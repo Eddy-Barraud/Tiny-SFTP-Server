@@ -186,7 +186,7 @@ struct ContentView: View {
         } message: {
             Text(settings.errorMessage ?? "")
         }
-        .onChange(of: settings.errorMessage) { newError in
+        .onChange(of: settings.errorMessage) { _, newError in
             if newError != nil {
                 isLogsExpanded = true
             }

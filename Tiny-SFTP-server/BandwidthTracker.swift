@@ -6,7 +6,7 @@
 import Foundation
 
 /// Thread-safe accumulator for monitoring real-time network throughput.
-final class BandwidthTracker: @unchecked Sendable {
+nonisolated final class BandwidthTracker: @unchecked Sendable {
     static let shared = BandwidthTracker()
     
     private let lock = NSLock()

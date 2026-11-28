@@ -68,7 +68,7 @@ nonisolated fileprivate func makePathComponent(url: URL, filename: String? = nil
 
 /// Handles SSH user authentication via password or anonymous access.
 /// Non-isolated so it can safely execute within NIOSSH event loop callbacks.
-final nonisolated class LoginHandler: NIOSSHServerUserAuthenticationDelegate {
+final nonisolated class LoginHandler: NIOSSHServerUserAuthenticationDelegate, Sendable {
     var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods {
         .password
     }

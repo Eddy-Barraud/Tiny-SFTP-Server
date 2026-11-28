@@ -8,7 +8,7 @@ import Foundation
 
 // MARK: - SFTP Status Codes
 
-public enum SFTPStatusCode: RawRepresentable, Hashable, CustomDebugStringConvertible, Sendable {
+nonisolated public enum SFTPStatusCode: RawRepresentable, Hashable, CustomDebugStringConvertible, Sendable {
     case ok
     case eof
     case noSuchFile
@@ -72,7 +72,7 @@ public enum SFTPStatusCode: RawRepresentable, Hashable, CustomDebugStringConvert
 
 // MARK: - SFTP File Open Flags
 
-public struct SFTPOpenFileFlags: OptionSet, CustomDebugStringConvertible, Sendable {
+nonisolated public struct SFTPOpenFileFlags: OptionSet, CustomDebugStringConvertible, Sendable {
     public var rawValue: UInt32
     
     public init(rawValue: UInt32) {
@@ -93,7 +93,7 @@ public struct SFTPOpenFileFlags: OptionSet, CustomDebugStringConvertible, Sendab
 
 // MARK: - SFTP File Attributes
 
-public struct SFTPFileAttributes: CustomDebugStringConvertible, Sendable, Hashable {
+nonisolated public struct SFTPFileAttributes: CustomDebugStringConvertible, Sendable, Hashable {
     public struct Flags: OptionSet, Hashable, Sendable {
         public var rawValue: UInt32
         
@@ -156,7 +156,7 @@ public struct SFTPFileAttributes: CustomDebugStringConvertible, Sendable, Hashab
 
 // MARK: - SFTP Path Component & Directory Listing
 
-public struct SFTPPathComponent: Sendable {
+nonisolated public struct SFTPPathComponent: Sendable {
     public let filename: String
     public let longname: String
     public let attributes: SFTPFileAttributes
@@ -168,7 +168,7 @@ public struct SFTPPathComponent: Sendable {
     }
 }
 
-public struct SFTPFileListing: Sendable {
+nonisolated public struct SFTPFileListing: Sendable {
     public let path: [SFTPPathComponent]
     
     public init(path: [SFTPPathComponent]) {
@@ -178,7 +178,7 @@ public struct SFTPFileListing: Sendable {
 
 // MARK: - SSH Context
 
-public struct SSHContext: Sendable {
+nonisolated public struct SSHContext: Sendable {
     public let username: String?
     
     public init(username: String?) {
@@ -188,7 +188,7 @@ public struct SSHContext: Sendable {
 
 // MARK: - SFTP Handles & Delegate Protocols
 
-public protocol SFTPFileHandle: Sendable {
+nonisolated public protocol SFTPFileHandle: Sendable {
     func read(at offset: UInt64, length: UInt32) async throws -> ByteBuffer
     func write(_ data: ByteBuffer, atOffset offset: UInt64) async throws -> SFTPStatusCode
     func close() async throws -> SFTPStatusCode
@@ -196,11 +196,11 @@ public protocol SFTPFileHandle: Sendable {
     func setFileAttributes(to attributes: SFTPFileAttributes) async throws
 }
 
-public protocol SFTPDirectoryHandle: Sendable {
+nonisolated public protocol SFTPDirectoryHandle: Sendable {
     func listFiles(context: SSHContext) async throws -> [SFTPFileListing]
 }
 
-public protocol SFTPDelegate: Sendable {
+nonisolated public protocol SFTPDelegate: Sendable {
     func fileAttributes(atPath path: String, context: SSHContext) async throws -> SFTPFileAttributes
     func openFile(_ filePath: String, withAttributes: SFTPFileAttributes, flags: SFTPOpenFileFlags, context: SSHContext) async throws -> SFTPFileHandle
     func removeFile(_ filePath: String, context: SSHContext) async throws -> SFTPStatusCode

@@ -10,7 +10,7 @@ import Foundation
 
 // MARK: - SFTP Constants
 
-enum SFTPPacketType: UInt8 {
+nonisolated enum SFTPPacketType: UInt8 {
     case `init` = 1
     case version = 2
     case open = 3
@@ -38,7 +38,7 @@ enum SFTPPacketType: UInt8 {
 
 // MARK: - SFTP Inbound Request & Outbound Response
 
-enum SFTPPacket: Sendable, CustomStringConvertible {
+nonisolated enum SFTPPacket: Sendable, CustomStringConvertible {
     case `init`(version: UInt32)
     case open(requestId: UInt32, path: String, flags: UInt32, attributes: SFTPFileAttributes)
     case close(requestId: UInt32, handle: UInt32)
@@ -96,7 +96,7 @@ enum SFTPPacket: Sendable, CustomStringConvertible {
 
 // MARK: - Channel Codecs
 
-final class SSHChannelDataUnwrapper: ChannelInboundHandler, @unchecked Sendable {
+nonisolated final class SSHChannelDataUnwrapper: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
     typealias InboundOut = ByteBuffer
 
@@ -125,7 +125,7 @@ final class SSHChannelDataUnwrapper: ChannelInboundHandler, @unchecked Sendable 
     }
 }
 
-final class SSHOutboundChannelDataWrapper: ChannelOutboundHandler, @unchecked Sendable {
+nonisolated final class SSHOutboundChannelDataWrapper: ChannelOutboundHandler, @unchecked Sendable {
     typealias OutboundIn = ByteBuffer
     typealias OutboundOut = SSHChannelData
 
@@ -138,7 +138,7 @@ final class SSHOutboundChannelDataWrapper: ChannelOutboundHandler, @unchecked Se
 
 // MARK: - ByteBuffer SFTP Helpers
 
-fileprivate extension ByteBuffer {
+nonisolated fileprivate extension ByteBuffer {
     mutating func readSSHString() -> String? {
         guard let length = readInteger(as: UInt32.self) else { return nil }
         return readString(length: Int(length))
@@ -207,7 +207,7 @@ fileprivate extension ByteBuffer {
 
 // MARK: - Packet Parser & Serializer
 
-final class SFTPPacketParser: ByteToMessageDecoder, @unchecked Sendable {
+nonisolated final class SFTPPacketParser: ByteToMessageDecoder, @unchecked Sendable {
     typealias InboundOut = SFTPPacket
 
     func decode(context: ChannelHandlerContext, buffer: inout ByteBuffer) throws -> DecodingState {
@@ -331,7 +331,7 @@ final class SFTPPacketParser: ByteToMessageDecoder, @unchecked Sendable {
     }
 }
 
-final class SFTPPacketSerializer: MessageToByteEncoder, @unchecked Sendable {
+nonisolated final class SFTPPacketSerializer: MessageToByteEncoder, @unchecked Sendable {
     typealias OutboundIn = SFTPPacket
 
     func encode(data: SFTPPacket, out: inout ByteBuffer) throws {
@@ -387,7 +387,7 @@ final class SFTPPacketSerializer: MessageToByteEncoder, @unchecked Sendable {
 
 // MARK: - SFTP Channel Handler
 
-final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
+nonisolated final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SFTPPacket
 
     let delegate: SFTPDelegate
@@ -410,6 +410,8 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let packet = unwrapInboundIn(data)
+        let channel = context.channel
+        let eventLoop = context.eventLoop
         Task { @MainActor in
             SFTPSettings.shared.log("SFTP In: \(packet.description)")
         }
@@ -417,14 +419,14 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
         switch packet {
         case .`init`(let version):
             guard version >= 3 else {
-                context.channel.close(promise: nil)
+                channel.close(promise: nil)
                 return
             }
-            context.writeAndFlush(NIOAny(SFTPPacket.version(version: 3)), promise: nil)
+            channel.writeAndFlush(SFTPPacket.version(version: 3), promise: nil)
 
         case .open(let reqId, let path, let flags, let attrs):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     do {
                         let file = try await self.delegate.openFile(
@@ -433,15 +435,15 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
                             flags: SFTPOpenFileFlags(rawValue: flags),
                             context: self.makeContext()
                         )
-                        context.eventLoop.execute {
+                        eventLoop.execute {
                             let id = self.nextHandleId
                             self.nextHandleId &+= 1
                             self.openFiles[id] = file
-                            context.writeAndFlush(NIOAny(SFTPPacket.handle(requestId: reqId, handle: id)), promise: nil)
+                            channel.writeAndFlush(SFTPPacket.handle(requestId: reqId, handle: id), promise: nil)
                         }
                     } catch {
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription), promise: nil)
                         }
                     }
                 }
@@ -451,81 +453,81 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
         case .close(let reqId, let handleId):
             if let file = openFiles.removeValue(forKey: handleId) {
                 queue = queue.flatMap {
-                    let promise = context.eventLoop.makePromise(of: SFTPStatusCode.self)
+                    let promise = eventLoop.makePromise(of: SFTPStatusCode.self)
                     promise.completeWithTask {
                         try await file.close()
                     }
                     return promise.futureResult.flatMap { _ in
-                        context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 0, message: "")))
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 0, message: ""))
                     }.flatMapError { _ in
-                        context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 0, message: "")))
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 0, message: ""))
                     }
                 }
             } else if openDirectories.removeValue(forKey: handleId) != nil {
                 queue = queue.flatMap {
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 0, message: "")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 0, message: ""))
                 }
             } else {
                 queue = queue.flatMap {
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 0, message: "")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 0, message: ""))
                 }
             }
 
         case .read(let reqId, let handleId, let offset, let length):
             guard let file = openFiles[handleId] else {
                 queue = queue.flatMap {
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle"))
                 }
                 return
             }
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: ByteBuffer.self)
+                let promise = eventLoop.makePromise(of: ByteBuffer.self)
                 promise.completeWithTask {
                     try await file.read(at: offset, length: length)
                 }
                 return promise.futureResult.flatMap { data in
                     if data.readableBytes == 0 {
-                        return context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 1, message: "EOF")))
+                        return channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 1, message: "EOF"))
                     } else {
-                        return context.channel.writeAndFlush(NIOAny(SFTPPacket.data(requestId: reqId, data: data)))
+                        return channel.writeAndFlush(SFTPPacket.data(requestId: reqId, data: data))
                     }
                 }.flatMapError { _ in
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 1, message: "EOF")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 1, message: "EOF"))
                 }
             }
 
         case .write(let reqId, let handleId, let offset, let data):
             guard let file = openFiles[handleId] else {
                 queue = queue.flatMap {
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle"))
                 }
                 return
             }
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: SFTPStatusCode.self)
+                let promise = eventLoop.makePromise(of: SFTPStatusCode.self)
                 promise.completeWithTask {
                     try await file.write(data, atOffset: offset)
                 }
                 return promise.futureResult.flatMap { status in
                     let code: UInt32 = (status == .ok) ? 0 : 4
-                    return context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: code, message: "")))
+                    return channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: code, message: ""))
                 }.flatMapError { _ in
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: "")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: ""))
                 }
             }
 
         case .stat(let reqId, let path), .lstat(let reqId, let path):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     do {
                         let attrs = try await self.delegate.fileAttributes(atPath: path, context: self.makeContext())
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.attrs(requestId: reqId, attributes: attrs)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.attrs(requestId: reqId, attributes: attrs), promise: nil)
                         }
                     } catch {
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription), promise: nil)
                         }
                     }
                 }
@@ -535,21 +537,21 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
         case .fstat(let reqId, let handleId):
             guard let file = openFiles[handleId] else {
                 queue = queue.flatMap {
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle"))
                 }
                 return
             }
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     do {
                         let attrs = try await file.readFileAttributes()
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.attrs(requestId: reqId, attributes: attrs)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.attrs(requestId: reqId, attributes: attrs), promise: nil)
                         }
                     } catch {
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: error.localizedDescription)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: error.localizedDescription), promise: nil)
                         }
                     }
                 }
@@ -558,12 +560,12 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .setstat(let reqId, let path, let attrs):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     let status = (try? await self.delegate.setFileAttributes(to: attrs, atPath: path, context: self.makeContext())) ?? .failure
                     let code: UInt32 = (status == .ok) ? 0 : 4
-                    context.eventLoop.execute {
-                        context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: code, message: "")), promise: nil)
+                    eventLoop.execute {
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: code, message: ""), promise: nil)
                     }
                 }
                 return promise.futureResult
@@ -572,16 +574,16 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
         case .fsetstat(let reqId, let handleId, let attrs):
             guard let file = openFiles[handleId] else {
                 queue = queue.flatMap {
-                    context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle")))
+                    channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle"))
                 }
                 return
             }
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     try? await file.setFileAttributes(to: attrs)
-                    context.eventLoop.execute {
-                        context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 0, message: "")), promise: nil)
+                    eventLoop.execute {
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 0, message: ""), promise: nil)
                     }
                 }
                 return promise.futureResult
@@ -589,16 +591,16 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .realpath(let reqId, let path):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     do {
                         let components = try await self.delegate.realPath(for: path, context: self.makeContext())
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.name(requestId: reqId, components: components)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.name(requestId: reqId, components: components), promise: nil)
                         }
                     } catch {
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription), promise: nil)
                         }
                     }
                 }
@@ -607,20 +609,20 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .opendir(let reqId, let path):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     do {
                         let dirHandle = try await self.delegate.openDirectory(atPath: path, context: self.makeContext())
                         let listing = try await dirHandle.listFiles(context: self.makeContext())
-                        context.eventLoop.execute {
+                        eventLoop.execute {
                             let id = self.nextHandleId
                             self.nextHandleId &+= 1
                             self.openDirectories[id] = (dirHandle, listing)
-                            context.writeAndFlush(NIOAny(SFTPPacket.handle(requestId: reqId, handle: id)), promise: nil)
+                            channel.writeAndFlush(SFTPPacket.handle(requestId: reqId, handle: id), promise: nil)
                         }
                     } catch {
-                        context.eventLoop.execute {
-                            context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription)), promise: nil)
+                        eventLoop.execute {
+                            channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 2, message: error.localizedDescription), promise: nil)
                         }
                     }
                 }
@@ -629,26 +631,27 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .readdir(let reqId, let handleId):
             queue = queue.flatMap {
-                guard var (dirHandle, listing) = self.openDirectories[handleId] else {
-                    return context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle")))
+                guard let (dirHandle, initialListing) = self.openDirectories[handleId] else {
+                    return channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 4, message: "Bad handle"))
                 }
+                var listing = initialListing
                 if listing.isEmpty {
-                    return context.channel.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: 1, message: "EOF")))
+                    return channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: 1, message: "EOF"))
                 } else {
                     let first = listing.removeFirst()
                     self.openDirectories[handleId] = (dirHandle, listing)
-                    return context.channel.writeAndFlush(NIOAny(SFTPPacket.name(requestId: reqId, components: first.path)))
+                    return channel.writeAndFlush(SFTPPacket.name(requestId: reqId, components: first.path))
                 }
             }
 
         case .remove(let reqId, let path):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     let status = (try? await self.delegate.removeFile(path, context: self.makeContext())) ?? .failure
                     let code: UInt32 = (status == .ok) ? 0 : 4
-                    context.eventLoop.execute {
-                        context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: code, message: "")), promise: nil)
+                    eventLoop.execute {
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: code, message: ""), promise: nil)
                     }
                 }
                 return promise.futureResult
@@ -656,12 +659,12 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .rmdir(let reqId, let path):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     let status = (try? await self.delegate.removeDirectory(path, context: self.makeContext())) ?? .failure
                     let code: UInt32 = (status == .ok) ? 0 : 4
-                    context.eventLoop.execute {
-                        context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: code, message: "")), promise: nil)
+                    eventLoop.execute {
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: code, message: ""), promise: nil)
                     }
                 }
                 return promise.futureResult
@@ -669,12 +672,12 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .mkdir(let reqId, let path, let attrs):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     let status = (try? await self.delegate.createDirectory(path, withAttributes: attrs, context: self.makeContext())) ?? .failure
                     let code: UInt32 = (status == .ok) ? 0 : 4
-                    context.eventLoop.execute {
-                        context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: code, message: "")), promise: nil)
+                    eventLoop.execute {
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: code, message: ""), promise: nil)
                     }
                 }
                 return promise.futureResult
@@ -682,12 +685,12 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
         case .rename(let reqId, let oldPath, let newPath, let flags):
             queue = queue.flatMap {
-                let promise = context.eventLoop.makePromise(of: Void.self)
+                let promise = eventLoop.makePromise(of: Void.self)
                 promise.completeWithTask {
                     let status = (try? await self.delegate.rename(oldPath: oldPath, newPath: newPath, flags: flags, context: self.makeContext())) ?? .failure
                     let code: UInt32 = (status == .ok) ? 0 : 4
-                    context.eventLoop.execute {
-                        context.writeAndFlush(NIOAny(SFTPPacket.status(requestId: reqId, code: code, message: "")), promise: nil)
+                    eventLoop.execute {
+                        channel.writeAndFlush(SFTPPacket.status(requestId: reqId, code: code, message: ""), promise: nil)
                     }
                 }
                 return promise.futureResult
@@ -701,6 +704,7 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         switch event {
         case ChannelEvent.inputClosed:
+            let channel = context.channel
             Task { @MainActor in
                 SFTPSettings.shared.log("Client closed input (EOF), waiting for queue to drain before closing channel...")
             }
@@ -708,7 +712,7 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
                 Task { @MainActor in
                     SFTPSettings.shared.log("Queue drained. Closing child channel now.")
                 }
-                return context.channel.close()
+                return channel.close()
             }
         default:
             context.fireUserInboundEventTriggered(event)
@@ -725,7 +729,7 @@ final class SFTPSessionHandler: ChannelInboundHandler, @unchecked Sendable {
 
 // MARK: - Subsystem Dispatcher
 
-final class SFTPSubsystemHandler: ChannelDuplexHandler, RemovableChannelHandler, @unchecked Sendable {
+nonisolated final class SFTPSubsystemHandler: ChannelDuplexHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
     typealias InboundOut = SSHChannelData
     typealias OutboundIn = SSHChannelData
@@ -753,18 +757,25 @@ final class SFTPSubsystemHandler: ChannelDuplexHandler, RemovableChannelHandler,
                     SFTPSettings.shared.log("Subsystem 'sftp' accepted")
                 }
                 let channel = context.channel
-                _ = channel.pipeline.addHandlers([
-                    SSHChannelDataUnwrapper(),
-                    SSHOutboundChannelDataWrapper(),
-                    ByteToMessageHandler(SFTPPacketParser()),
-                    MessageToByteHandler(SFTPPacketSerializer()),
-                    SFTPSessionHandler(delegate: self.sftpDelegate, eventLoop: channel.eventLoop, username: nil)
-                ]).flatMap {
-                    context.pipeline.removeHandler(self)
-                }.flatMap {
-                    let promise = context.eventLoop.makePromise(of: Void.self)
-                    channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: promise)
-                    return promise.futureResult
+                let eventLoop = context.eventLoop
+                do {
+                    try channel.pipeline.syncOperations.addHandlers([
+                        SSHChannelDataUnwrapper(),
+                        SSHOutboundChannelDataWrapper(),
+                        ByteToMessageHandler(SFTPPacketParser()),
+                        MessageToByteHandler(SFTPPacketSerializer()),
+                        SFTPSessionHandler(delegate: self.sftpDelegate, eventLoop: eventLoop, username: nil)
+                    ])
+                    _ = channel.pipeline.syncOperations.removeHandler(self).flatMap {
+                        let promise = eventLoop.makePromise(of: Void.self)
+                        channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: promise)
+                        return promise.futureResult
+                    }
+                } catch {
+                    Task { @MainActor in
+                        SFTPSettings.shared.log("Failed to configure SFTP pipeline: \(error.localizedDescription)")
+                    }
+                    channel.triggerUserOutboundEvent(ChannelFailureEvent(), promise: nil)
                 }
             } else {
                 Task { @MainActor in
@@ -788,7 +799,7 @@ final class SFTPSubsystemHandler: ChannelDuplexHandler, RemovableChannelHandler,
 
 // MARK: - Native SFTP Server Engine
 
-final class SFTPServerEngine: @unchecked Sendable {
+nonisolated final class SFTPServerEngine: @unchecked Sendable {
     private let channel: Channel
     private let group: MultiThreadedEventLoopGroup
 
@@ -806,7 +817,7 @@ final class SFTPServerEngine: @unchecked Sendable {
         port: Int,
         hostKeys: [NIOSSHPrivateKey],
         sftpDelegate: SFTPDelegate,
-        authDelegate: NIOSSHServerUserAuthenticationDelegate
+        authDelegate: any NIOSSHServerUserAuthenticationDelegate & Sendable
     ) async throws -> SFTPServerEngine {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
@@ -819,26 +830,30 @@ final class SFTPServerEngine: @unchecked Sendable {
             .serverChannelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
-                let serverConfig = SSHServerConfiguration(
-                    hostKeys: hostKeys,
-                    userAuthDelegate: authDelegate,
-                    globalRequestDelegate: globalDelegate
-                )
-
-                return channel.pipeline.addHandler(
-                    NIOSSHHandler(
-                        role: .server(serverConfig),
-                        allocator: channel.allocator,
-                        inboundChildChannelInitializer: { childChannel, channelType in
-                            guard channelType == .session else {
-                                return childChannel.close()
-                            }
-                            return childChannel.pipeline.addHandler(
-                                SFTPSubsystemHandler(sftpDelegate: sftpDelegate)
-                            )
-                        }
+                channel.eventLoop.makeCompletedFuture {
+                    let serverConfig = SSHServerConfiguration(
+                        hostKeys: hostKeys,
+                        userAuthDelegate: authDelegate,
+                        globalRequestDelegate: globalDelegate
                     )
-                )
+
+                    try channel.pipeline.syncOperations.addHandler(
+                        NIOSSHHandler(
+                            role: .server(serverConfig),
+                            allocator: channel.allocator,
+                            inboundChildChannelInitializer: { childChannel, channelType in
+                                guard channelType == .session else {
+                                    return childChannel.close()
+                                }
+                                return childChannel.eventLoop.makeCompletedFuture {
+                                    try childChannel.pipeline.syncOperations.addHandler(
+                                        SFTPSubsystemHandler(sftpDelegate: sftpDelegate)
+                                    )
+                                }
+                            }
+                        )
+                    )
+                }
             }
 
         let channel = try await bootstrap.bind(host: "0.0.0.0", port: port).get()
