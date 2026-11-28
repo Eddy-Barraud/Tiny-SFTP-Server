@@ -8,14 +8,16 @@ class SleepPreventer {
     
     private var assertionID: IOPMAssertionID = 0
     private var isPreventingSleep = false
+    private var activityToken: NSObjectProtocol?
     
-    /// Requests a power management assertion to prevent the Mac from entering display and system sleep.
+    /// Requests a power management assertion to prevent idle system sleep (matching `caffeinate`), while allowing the display to dim and turn off after inactivity.
     func startPreventingSleep() {
         guard !isPreventingSleep else { return }
         
-        let reasonForActivity = "Tiny SFTP Server is running" as CFString
+        let reason = "Tiny SFTP Server is running"
+        let reasonForActivity = reason as CFString
         let success = IOPMAssertionCreateWithName(
-            kIOPMAssertionTypeNoDisplaySleep as CFString,
+            kIOPMAssertPreventUserIdleSystemSleep as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn),
             reasonForActivity,
             &assertionID
@@ -23,6 +25,10 @@ class SleepPreventer {
         
         if success == kIOReturnSuccess {
             isPreventingSleep = true
+            activityToken = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: reason
+            )
             #if DEBUG
             print("Sleep prevention activated.")
             #endif
@@ -37,8 +43,14 @@ class SleepPreventer {
     func stopPreventingSleep() {
         guard isPreventingSleep else { return }
         
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
+        
         let success = IOPMAssertionRelease(assertionID)
         if success == kIOReturnSuccess {
+            assertionID = 0
             isPreventingSleep = false
             #if DEBUG
             print("Sleep prevention released.")
